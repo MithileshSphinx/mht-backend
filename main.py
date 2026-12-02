@@ -118,25 +118,24 @@ def seed_users():
     db = SessionLocal()
     try:
         users = [
-            dict(id="usr_001", mobile="9876543210", role="patient", clinic_id="clinic_01", dob="1990-05-15", phone_last4="3210", is<fim-middle>_locked=False, mrn="MRN-1001", email="patient1@test.com"),
-            dict(id="usr_002", mobile="9876543211", role="clinician", clinic_id="clinic_01", dob="1985-08-20", phone_last4="3211", is_locked=False, mrn="STAFF-001", email="dr.sharma@clinic.com"),
-            dict(id="usr_003", mobile="9876543212", role="patient", clinic_id="clinic_01", dob="1988-11-22", phone_last4="3212", is_locked=False, mrn="MRN-1003", email="priya.n@test.com"),
-            dict(id="usr_004", mobile="9876543213", role="patient", clinic_id="clinic_01", dob="1995-03-08", phone_last4="3213", is_locked=False, mrn="MRN-1004", email="arjun.k@test.com"),
-            dict(id="usr_005", mobile="9876543214", role="patient", clinic_id="clinic_02", dob="1979-07-19", phone_last4="3214", is_locked=False, mrn="MRN-1005", email="meera.s@test.com"),
-            dict(id="usr_006", mobile="9876543215", role="patient", clinic_id="clinic_01", dob="2001-01-30", phone_last4="3215", is_locked=False, mrn="MRN-1006", email="rahul.d@test.com"),
-            dict(id="usr_007", mobile="9876543216", role="patient", clinic_id="clinic_02", dob="1993-09-12", phone_last4="3216", is_locked=False, mrn="MRN-1007", email="sneha.r@test.com"),
-            dict(id="usr_008", mobile="9876543217", role="patient", clinic_id="clinic_01", dob="1985-12-05", phone_last4="3217", is_locked=False, mrn="MRN-1008", email="vikram.p@test.com"),
-            dict(id="usr_009", mobile="9876543218", role="patient", clinic_id="clinic_01", dob="1998-04-25", phone_last4="3218", is_locked=False, mrn="MRN-1009", email="ananya.m@test.com"),
-            dict(id="usr_010", mobile="9876543219", role="patient", clinic_id="clinic_02", dob="1992-08-14", phone_last4="3219", is_locked=False, mrn="MRN-1010", email="karthik.v@test.com"),
-            dict(id="usr_011", mobile="9876543220", role="patient", clinic_id="clinic_01", dob="1975-06-03", phone_last4="3220", is_locked=False, mrn="MRN-1011", email="lakshmi.b@test.com"),
-            dict(id="usr_012", mobile="9876543221", role="patient", clinic_id="clinic_01", dob="1999-10-17", phone_last4="3221", is_locked=False, mrn="MRN-1012", email="dev.s@test.com"),
-            dict(id="usr_013", mobile="9876543222", role="patient", clinic_id="clinic_02", dob="1991-02-28", phone_last4="3222", is_locked=False, mrn="MRN-1013", email="nisha.a@test.com"),
-            dict(id="usr_014", mobile="9876543223", role="clinician", clinic_id="clinic_01", dob="1980-03-11", phone_last4="3223", is_locked=False, mrn="STAFF-002", email="dr.patel@clinic.com"),
-            dict(id="usr_015", mobile="9876543224", role="clinician", clinic_id="clinic_02", dob="1987-11-09", phone_last4="3224", is_locked=False, mrn="STAFF-003", email="nurse.rita@clinic.com"),
+            {"id": "usr_001", "mobile": "9876543210", "role": "patient", "clinic_id": "clinic_01", "dob": "1990-05-15", "phone_last4": "3210", "is_locked": False, "mrn": "MRN-1001", "email": "patient1@test.com"},
+            {"id": "usr_002", "mobile": "9876543211", "role": "clinician", "clinic_id": "clinic_01", "dob": "1985-08-20", "phone_last4": "3211", "is_locked": False, "mrn": "STAFF-001", "email": "dr.sharma@clinic.com"},
+            {"id": "usr_003", "mobile": "9876543212", "role": "patient", "clinic_id": "clinic_01", "dob": "1988-11-22", "phone_last4": "3212", "is_locked": False, "mrn": "MRN-1003", "email": "priya.n@test.com"},
+            {"id": "usr_004", "mobile": "9876543213", "role": "patient", "clinic_id": "clinic_01", "dob": "1995-03-08", "phone_last4": "3213", "is_locked": False, "mrn": "MRN-1004", "email": "arjun.k@test.com"},
+            {"id": "usr_005", "mobile": "9876543214", "role": "patient", "clinic_id": "clinic_02", "dob": "1979-07-19", "phone_last4": "3214", "is_locked": False, "mrn": "MRN-1005", "email": "meera.s@test.com"},
+            {"id": "usr_006", "mobile": "9876543215", "role": "patient", "clinic_id": "clinic_01", "dob": "2001-01-30", "phone_last4": "3215", "is_locked": False, "mrn": "MRN-1006", "email": "rahul.d@test.com"},
+            {"id": "usr_007", "mobile": "9876543216", "role": "patient", "clinic_id": "clinic_02", "dob": "1993-09-12", "phone_last4": "3216", "is_locked": False, "mrn": "MRN-1007", "email": "sneha.r@test.com"},
+            {"id": "usr_008", "mobile": "9876543217", "role": "patient", "clinic_id": "clinic_01", "dob": "1985-12-05", "phone_last4": "3217", "is_locked": False, "mrn": "MRN-1008", "email": "vikram.p@test.com"},
+            {"id": "usr_009", "mobile": "9876543218", "role": "patient", "clinic_id": "clinic_01", "dob": "1998-04-25", "phone_last4": "3218", "is_locked": False, "mrn": "MRN-1009", "email": "ananya.m@test.com"},
+            {"id": "usr_010", "mobile": "9876543219", "role": "patient", "clinic_id": "clinic_02", "dob": "1992-08-14", "phone_last4": "3219", "is_locked": False, "mrn": "MRN-1010", "email": "karthik.v@test.com"},
+            {"id": "usr_011", "mobile": "9876543220", "role": "patient", "clinic_id": "clinic_01", "dob": "1975-06-03", "phone_last4": "3220", "is_locked": False, "mrn": "MRN-1011", "email": "lakshmi.b@test.com"},
+            {"id": "usr_012", "mobile": "9876543221", "role": "patient", "clinic_id": "clinic_01", "dob": "1999-10-17", "phone_last4": "3221", "is_locked": False, "mrn": "MRN-1012", "email": "dev.s@test.com"},
+            {"id": "usr_013", "mobile": "9876543222", "role": "patient", "clinic_id": "clinic_02", "dob": "1991-02-28", "phone_last4": "3222", "is_locked": False, "mrn": "MRN-1013", "email": "nisha.a@test.com"},
+            {"id": "usr_014", "mobile": "9876543223", "role": "clinician", "clinic_id": "clinic_01", "dob": "1980-03-11", "phone_last4": "3223", "is_locked": False, "mrn": "STAFF-002", "email": "dr.patel@clinic.com"},
+            {"id": "usr_015", "mobile": "9876543224", "role": "clinician", "clinic_id": "clinic_02", "dob": "1987-11-09", "phone_last4": "3224", "is_locked": False, "mrn": "STAFF-003", "email": "nurse.rita@clinic.com"},
         ]
         for u in users:
             if not db.query(User).filter(User.id == u["id"]).first():
-                # only pass columns that exist on model
                 row = {k: v for k, v in u.items() if hasattr(User, k)}
                 db.add(User(**row))
                 print("Seeded", u["id"])
