@@ -609,40 +609,34 @@ def admin_tables(_: str = Depends(require_api_key), db: Session = Depends(get_db
 
 @app.post("/mht/v1/admin/db/sql")
 def admin_sql(body: AdminSQLRequest, _: str = Depends(require_api_key), db: Session = Depends(get_db)):
-    sql = (body.sql or "").strip()
+    sql = (body.sql or "").strip().rstrip(";")
     if not sql:
-        raise HTTPException(400, detail="Empty SQL")
+        raise HTTPException(status_code=400, detail="Empty SQL")
     if not _ALLOWED.search(sql):
-        raise HTTPException(400, detail="Only SELECT, INSERT, UPDATE, DELETE allowed")
+        raise HTTPException(status_code=400, detail="Only SELECT, INSERT, UPDATE, DELETE allowed")
     if _FORBIDDEN.search(sql):
-        raise HTTPException(400, detail="Forbidden statement")
-
-    # Multiple statements not allowed
-    if ";" in sql.rstrip().rstrip(";"):
-        raise HTTPException(400, detail="One statement only")
+        raise HTTPException(status_code=400, detail="Forbidden statement")
+    if ";" in sql:
+        raise HTTPException(status_code=400, detail="One statement only")
 
     upper = sql.lstrip().upper()
     try:
+        result = db.execute(text(sql))
         if upper.startswith("SELECT"):
-            result = db.execute(text(sql))
-            cols = list(result.keys())
-            data = result.fetchall()
-            return {
-                "columns": cols,
-                "rows": [list(r) for r in data],
-                "count": len(data),
-            }
-        else:
-            result = db.execute(text(sql))
-            db.commit()
-            return {
-                "statement": upper.split()[0],
-                "changed": result.rowcount if result.rowcount is not None else 0,
-            }
+            mappings = result.mappings().all()
+            cols = list(mappings[0].keys()) if mappings else []
+            rows = [list(m.values()) for m in mappings]
+            return {"columns": cols, "rows": rows, "count": len(rows)}
+        db.commit()
+        return {
+            "statement": upper.split()[0],
+            "changed": result.rowcount if result.rowcount is not None else 0,
+        }
+    except HTTPException:
+        raise
     except Exception as e:
         db.rollback()
-        raise HTTPException(400, detail=str(e))
-
+        raise HTTPException(status_code=400, detail=str(e))
 
 @app.post("/mht/v1/admin/users")
 def admin_create_user(body: AdminUserCreate, _: str = Depends(require_api_key), db: Session = Depends(get_db)):
