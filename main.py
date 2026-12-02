@@ -108,6 +108,46 @@ except Exception as e:
     print(f"Table create warning: {e}")
 
 
+def seed_users():
+    """Create demo users if table is empty (Render SQLite)."""
+    from database import SessionLocal
+    db = SessionLocal()
+    try:
+        users = [
+            {
+                "id": "usr_001",
+                "mobile": "9876543210",
+                "role": "patient",
+                "clinic_id": "clinic_01",
+                "dob": "1990-05-15",
+                "phone_last4": "3210",
+                "is_locked": False,
+            },
+            {
+                "id": "usr_002",
+                "mobile": "9876543211",
+                "role": "clinician",
+                "clinic_id": "clinic_01",
+                "dob": "1985-08-20",
+                "phone_last4": "3211",
+                "is_locked": False,
+            },
+        ]
+        for u in users:
+            if not db.query(User).filter(User.id == u["id"]).first():
+                db.add(User(**u))
+                print("Seeded", u["id"])
+        db.commit()
+    except Exception as e:
+        print(f"Seed warning: {e}")
+        db.rollback()
+    finally:
+        db.close()
+
+
+seed_users()
+
+
 def require_api_key(x_api_key: Optional[str] = Header(None)):
     if not x_api_key or x_api_key != API_KEY:
         raise HTTPException(status_code=401, detail="Invalid or missing x-api-key")
