@@ -1,0 +1,525 @@
+import os
+import random
+import string
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
+
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from database import get_db, engine, Base
+from models import User
+
+load_dotenv()
+
+API_KEY = os.getenv("API_KEY", "mht-dev-key-112233")
+UPSTASH_REDIS_URL = os.getenv("UPSTASH_REDIS_URL", "")
+UPSTASH_REDIS_TOKEN = os.getenv("UPSTASH_REDIS_TOKEN", "")
+
+
+MEMORY_STORE: Dict[str, Any] = {}
+redis_client = None
+
+try:
+    if UPSTASH_REDIS_URL:
+        import redis
+        redis_client = redis.from_url(
+            UPSTASH_REDIS_URL,
+            password=UPSTASH_REDIS_TOKEN or None,
+            decode_responses=True,
+            ssl_cert_reqs=None,
+        )
+        redis_client.ping()
+        print("Redis connected (Upstash)")
+    else:
+        print("No UPSTASH_REDIS_URL — using in-memory store")
+except Exception as e:
+    print(f"Redis unavailable ({e}) — using in-memory store")
+    redis_client = None
+
+
+def cache_set(key: str, value: str, ttl: int = 300):
+    if redis_client:
+        try:
+            redis_client.setex(key, ttl, value)
+            return
+        except Exception as e:
+            print(f"Redis set failed: {e}")
+    MEMORY_STORE[key] = {"value": value, "exp": datetime.utcnow() + timedelta(seconds=ttl)}
+
+
+def cache_get(key: str) -> Optional[str]:
+    if redis_client:
+        try:
+            return redis_client.get(key)
+        except Exception as e:
+            print(f"Redis get failed: {e}")
+    item = MEMORY_STORE.get(key)
+    if not item:
+        return None
+    if isinstance(item, dict) and "exp" in item:
+        if item["exp"] < datetime.utcnow():
+            MEMORY_STORE.pop(key, None)
+            return None
+        return item["value"]
+    return None
+
+
+def cache_delete(key: str):
+    if redis_client:
+        try:
+            redis_client.delete(key)
+        except Exception:
+            pass
+    MEMORY_STORE.pop(key, None)
+
+
+ASSESSMENTS: Dict[str, dict] = {}
+HISTORY: Dict[str, List[dict]] = {}
+BOOKINGS: Dict[str, dict] = {}
+TICKETS: Dict[str, dict] = {}
+
+# weekday -> slots (0=Mon in this mock we use Python weekday: Mon=0)
+SLOT_MAP = {
+    0: ["09:00", "10:30", "14:00", "16:00"],  # Mon
+    1: ["09:00", "11:00", "15:00"],
+    2: ["10:00", "13:00", "15:30", "17:00"],
+    3: ["09:30", "12:00", "14:30"],
+    4: ["10:00", "11:30", "16:00"],
+    5: ["10:00"],
+    6: [],  # Sun closed
+}
+
+app = FastAPI(title="MHT Phoenix API", version="1.1")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+try:
+    Base.metadata.create_all(bind=engine)
+except Exception as e:
+    print(f"Table create warning: {e}")
+
+
+def require_api_key(x_api_key: Optional[str] = Header(None)):
+    if not x_api_key or x_api_key != API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing x-api-key")
+    return x_api_key
+
+
+def make_id(prefix: str) -> str:
+    stamp = datetime.utcnow().strftime("%Y%m%d%H%M%S")
+    rand = "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
+    return f"{prefix}-{stamp}-{rand}"
+
+
+PHQ9 = [
+    {"id": 1, "text": "Little interest or pleasure in doing things"},
+    {"id": 2, "text": "Feeling down, depressed, or hopeless"},
+    {"id": 3, "text": "Trouble falling or staying asleep, or sleeping too much"},
+    {"id": 4, "text": "Feeling tired or having little energy"},
+    {"id": 5, "text": "Poor appetite or overeating"},
+    {"id": 6, "text": "Feeling bad about yourself — or that you are a failure or have let yourself or your family down"},
+    {"id": 7, "text": "Trouble concentrating on things, such as reading the newspaper or watching television"},
+    {"id": 8, "text": "Moving or speaking so slowly that other people could have noticed. Or the opposite — being so fidgety or restless that you have been moving around a lot more than usual"},
+    {"id": 9, "text": "Thoughts that you would be better off dead, or of hurting yourself in some way"},
+]
+GAD7 = [
+    {"id": 1, "text": "Feeling nervous, anxious, or on edge"},
+    {"id": 2, "text": "Not being able to stop or control worrying"},
+    {"id": 3, "text": "Worrying too much about different things"},
+    {"id": 4, "text": "Trouble relaxing"},
+    {"id": 5, "text": "Being so restless that it is hard to sit still"},
+    {"id": 6, "text": "Becoming easily annoyed or irritable"},
+    {"id": 7, "text": "Feeling afraid, as if something awful might happen"},
+]
+OPTIONS = [
+    {"value": 0, "label": "Not at all"},
+    {"value": 1, "label": "Several days"},
+    {"value": 2, "label": "More than half the days"},
+    {"value": 3, "label": "Nearly every day"},
+]
+
+
+def score_band(assessment_type: str, total: int) -> dict:
+    if assessment_type == "PHQ-9":
+        if total >= 20:
+            return {"band": "Severe", "message": "Your score suggests severe symptoms. Please consider speaking with a care team member."}
+        if total >= 15:
+            return {"band": "Moderately Severe", "message": "Your score is moderately severe. A follow-up with your care team is recommended."}
+        if total >= 10:
+            return {"band": "Moderate", "message": "Your score is in the moderate range. Tracking progress and a follow-up can help."}
+        if total >= 5:
+            return {"band": "Mild", "message": "Your score is in the mild range. Continue self-care and monitor how you feel."}
+        return {"band": "Minimal", "message": "Your score is in the minimal range. Keep monitoring how you feel."}
+    if total >= 15:
+        return {"band": "Severe", "message": "Your score suggests severe anxiety symptoms. Please consider speaking with a care team member."}
+    if total >= 10:
+        return {"band": "Moderate", "message": "Your score is in the moderate range. A follow-up with your care team is recommended."}
+    if total >= 5:
+        return {"band": "Mild", "message": "Your score is in the mild range. Continue self-care and monitor how you feel."}
+    return {"band": "Minimal", "message": "Your score is in the minimal range. Keep monitoring how you feel."}
+
+
+# ----- Schemas -----
+class AuthVerifyRequest(BaseModel):
+    dob: str = Field(..., example="1990-05-15")
+    phone_last4: str = Field(..., example="3210")
+    channel: str = Field(default="webchat")
+
+
+class OTPSendRequest(BaseModel):
+    challenge_id: str
+
+
+class OTPVerifyRequest(BaseModel):
+    challenge_id: str
+    code: str
+
+
+class AssessmentStartRequest(BaseModel):
+    user_id: str = Field(..., example="usr_001")
+    assessment_type: str = Field(..., example="PHQ-9")
+
+
+class AssessmentAnswerRequest(BaseModel):
+    assessment_id: str
+    question_id: int
+    value: int = Field(..., ge=0, le=3)
+
+
+class AssessmentCompleteRequest(BaseModel):
+    assessment_id: str
+
+
+class ScheduleRequest(BaseModel):
+    user_id: str = Field(..., example="usr_001")
+    assessment_type: str = Field(..., example="PHQ-9")
+    date: str = Field(..., example="2026-12-05")  # YYYY-MM-DD
+    time: str = Field(..., example="10:30")
+    reminder: str = Field(default="24h", example="24h")  # 24h | 1h | none
+
+
+class TicketRequest(BaseModel):
+    user_id: str = Field(..., example="usr_001")
+    reason: str = Field(..., example="crisis_flag")  # crisis_flag | callback | general
+    priority: str = Field(default="normal", example="high")  # high | normal
+    notes: Optional[str] = None
+    assessment_id: Optional[str] = None
+
+
+# ----- Health -----
+@app.get("/mht/v1/health")
+def health():
+    return {
+        "status": "ok",
+        "service": "MHT Phoenix API",
+        "version": "1.1",
+        "redis": "upstash" if redis_client else "memory",
+    }
+
+
+@app.get("/")
+def root():
+    return {"message": "MHT Phoenix API", "docs": "/docs"}
+
+
+# ----- Auth -----
+@app.post("/mht/v1/auth/verify")
+def auth_verify(body: AuthVerifyRequest, db: Session = Depends(get_db), _: str = Depends(require_api_key)):
+    user = db.query(User).filter(User.dob == body.dob, User.phone_last4 == body.phone_last4).first()
+    if not user:
+        return {"matched": False, "attempts_left": 2}
+    if getattr(user, "is_locked", False):
+        raise HTTPException(status_code=403, detail="Account temporarily locked")
+    challenge_id = make_id("CH")
+    cache_set(f"challenge:{challenge_id}", user.id, ttl=300)
+    return {
+        "matched": True,
+        "challenge_id": challenge_id,
+        "attempts_left": 3,
+        "otp_destination_masked": f"•••{body.phone_last4}",
+    }
+
+
+@app.post("/mht/v1/auth/otp/send")
+def otp_send(body: OTPSendRequest, _: str = Depends(require_api_key)):
+    if not cache_get(f"challenge:{body.challenge_id}"):
+        raise HTTPException(status_code=400, detail="Invalid or expired challenge_id")
+    otp = f"{random.randint(100000, 999999)}"
+    cache_set(f"otp:{body.challenge_id}", otp, ttl=300)
+    cache_set(f"otp_attempts:{body.challenge_id}", "0", ttl=300)
+    print("=" * 40)
+    print(f"MHT DEV OTP for {body.challenge_id}: {otp}")
+    print("=" * 40)
+    return {"sent": True, "challenge_id": body.challenge_id, "expires_in_seconds": 300}
+
+
+@app.post("/mht/v1/auth/otp/verify")
+def otp_verify(body: OTPVerifyRequest, db: Session = Depends(get_db), _: str = Depends(require_api_key)):
+    user_id = cache_get(f"challenge:{body.challenge_id}")
+    if not user_id:
+        raise HTTPException(status_code=400, detail="Invalid or expired challenge_id")
+    stored = cache_get(f"otp:{body.challenge_id}")
+    if not stored:
+        raise HTTPException(status_code=400, detail="OTP expired or not sent")
+    attempts = int(cache_get(f"otp_attempts:{body.challenge_id}") or "0")
+    if attempts >= 3:
+        raise HTTPException(status_code=403, detail="Too many attempts")
+    if body.code.strip() != stored:
+        attempts += 1
+        cache_set(f"otp_attempts:{body.challenge_id}", str(attempts), ttl=300)
+        return {"verified": False, "attempts_left": max(0, 3 - attempts)}
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    cache_delete(f"otp:{body.challenge_id}")
+    cache_delete(f"challenge:{body.challenge_id}")
+    session_token = make_id("SESS")
+    cache_set(f"session:{session_token}", f"{user.id}|{user.role}", ttl=3600)
+    return {
+        "verified": True,
+        "session_token": session_token,
+        "user": {
+            "userId": user.id,
+            "role": user.role,
+            "clinicId": getattr(user, "clinic_id", "clinic_01"),
+            "mobile": user.mobile,
+        },
+    }
+
+
+# ----- Assessments -----
+@app.get("/mht/v1/assessments/available")
+def assessments_available(_: str = Depends(require_api_key)):
+    return {
+        "types": [
+            {"id": "PHQ-9", "name": "PHQ-9", "questions": 9},
+            {"id": "GAD-7", "name": "GAD-7", "questions": 7},
+        ]
+    }
+
+
+@app.post("/mht/v1/assessments/start")
+def assessment_start(body: AssessmentStartRequest, _: str = Depends(require_api_key)):
+    atype = body.assessment_type.upper().replace(" ", "")
+    if atype in ("PHQ9", "PHQ-9"):
+        atype, questions = "PHQ-9", PHQ9
+    elif atype in ("GAD7", "GAD-7"):
+        atype, questions = "GAD-7", GAD7
+    else:
+        raise HTTPException(status_code=400, detail="assessment_type must be PHQ-9 or GAD-7")
+    assessment_id = make_id("ASM")
+    ASSESSMENTS[assessment_id] = {
+        "id": assessment_id,
+        "user_id": body.user_id,
+        "type": atype,
+        "answers": {},
+        "crisis": False,
+        "status": "in_progress",
+        "started_at": datetime.utcnow().isoformat() + "Z",
+    }
+    return {
+        "assessment_id": assessment_id,
+        "type": atype,
+        "total_questions": len(questions),
+        "questions": questions,
+        "options": OPTIONS,
+    }
+
+
+@app.post("/mht/v1/assessments/answer")
+def assessment_answer(body: AssessmentAnswerRequest, _: str = Depends(require_api_key)):
+    asm = ASSESSMENTS.get(body.assessment_id)
+    if not asm or asm["status"] != "in_progress":
+        raise HTTPException(status_code=404, detail="Assessment not found or already completed")
+    asm["answers"][str(body.question_id)] = body.value
+    crisis = False
+    if asm["type"] == "PHQ-9" and body.question_id == 9 and body.value > 0:
+        crisis = True
+        asm["crisis"] = True
+    total = 9 if asm["type"] == "PHQ-9" else 7
+    answered = len(asm["answers"])
+    return {
+        "saved": True,
+        "assessment_id": body.assessment_id,
+        "question_id": body.question_id,
+        "value": body.value,
+        "crisis_flag": crisis,
+        "answered": answered,
+        "total_questions": total,
+        "complete": answered >= total,
+    }
+
+
+@app.post("/mht/v1/assessments/complete")
+def assessment_complete(body: AssessmentCompleteRequest, _: str = Depends(require_api_key)):
+    asm = ASSESSMENTS.get(body.assessment_id)
+    if not asm:
+        raise HTTPException(status_code=404, detail="Assessment not found")
+    total_q = 9 if asm["type"] == "PHQ-9" else 7
+    if len(asm["answers"]) < total_q:
+        raise HTTPException(status_code=400, detail=f"Incomplete: {len(asm['answers'])}/{total_q}")
+    total_score = sum(int(v) for v in asm["answers"].values())
+    band_info = score_band(asm["type"], total_score)
+    asm["status"] = "completed"
+    asm["score"] = total_score
+    asm["band"] = band_info["band"]
+    completed_at = datetime.utcnow().isoformat() + "Z"
+    record = {
+        "assessment_id": asm["id"],
+        "type": asm["type"],
+        "score": total_score,
+        "band": band_info["band"],
+        "message": band_info["message"],
+        "crisis_flag": asm.get("crisis", False),
+        "answers": asm["answers"],
+        "completed_at": completed_at,
+    }
+    HISTORY.setdefault(asm["user_id"], []).insert(0, record)
+
+    # Auto ticket on crisis
+    ticket = None
+    if asm.get("crisis"):
+        tid = make_id("TKT")
+        ticket = {
+            "ticket_id": tid,
+            "user_id": asm["user_id"],
+            "reason": "crisis_flag",
+            "priority": "high",
+            "status": "open",
+            "assessment_id": asm["id"],
+            "created_at": completed_at,
+        }
+        TICKETS[tid] = ticket
+
+    return {
+        "completed": True,
+        "assessment_id": asm["id"],
+        "user_id": asm["user_id"],
+        "type": asm["type"],
+        "score": total_score,
+        "band": band_info["band"],
+        "message": band_info["message"],
+        "crisis_flag": asm.get("crisis", False),
+        "answers": asm["answers"],
+        "ticket": ticket,
+    }
+
+
+@app.get("/mht/v1/patients/{user_id}/history")
+def patient_history(user_id: str, _: str = Depends(require_api_key)):
+    items = HISTORY.get(user_id, [])
+    return {"user_id": user_id, "count": len(items), "latest": items[0] if items else None, "history": items}
+
+
+# ----- Schedule (SF4 / XA3) -----
+@app.get("/mht/v1/assessments/slots")
+def get_slots(date: str, _: str = Depends(require_api_key)):
+    """date = YYYY-MM-DD"""
+    try:
+        d = datetime.strptime(date, "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="date must be YYYY-MM-DD")
+    if d < datetime.utcnow().date():
+        return {"date": date, "slots": [], "message": "Past date"}
+    slots = SLOT_MAP.get(d.weekday(), [])
+    # filter already booked
+    booked = {b["time"] for b in BOOKINGS.values() if b.get("date") == date and b.get("status") == "confirmed"}
+    available = [s for s in slots if s not in booked]
+    return {"date": date, "slots": available, "closed": len(slots) == 0}
+
+
+@app.post("/mht/v1/assessments/schedule")
+def schedule_assessment(body: ScheduleRequest, _: str = Depends(require_api_key)):
+    try:
+        d = datetime.strptime(body.date, "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="date must be YYYY-MM-DD")
+    if d < datetime.utcnow().date():
+        raise HTTPException(status_code=400, detail="Cannot book past date")
+    allowed = SLOT_MAP.get(d.weekday(), [])
+    if body.time not in allowed:
+        raise HTTPException(status_code=400, detail="Time slot not available that day")
+    taken = any(
+        b.get("date") == body.date and b.get("time") == body.time and b.get("status") == "confirmed"
+        for b in BOOKINGS.values()
+    )
+    if taken:
+        raise HTTPException(status_code=409, detail="Slot already booked")
+
+    atype = body.assessment_type.upper().replace(" ", "")
+    if atype in ("PHQ9", "PHQ-9"):
+        atype = "PHQ-9"
+    elif atype in ("GAD7", "GAD-7"):
+        atype = "GAD-7"
+    else:
+        raise HTTPException(status_code=400, detail="assessment_type must be PHQ-9 or GAD-7")
+
+    booking_id = make_id("BK")
+    ref = f"BK-{body.date.replace('-', '')}-{body.time.replace(':', '')}"
+    record = {
+        "booking_id": booking_id,
+        "reference": ref,
+        "user_id": body.user_id,
+        "type": atype,
+        "date": body.date,
+        "time": body.time,
+        "reminder": body.reminder,
+        "status": "confirmed",
+        "created_at": datetime.utcnow().isoformat() + "Z",
+    }
+    BOOKINGS[booking_id] = record
+    return {"booked": True, **record}
+
+
+@app.get("/mht/v1/patients/{user_id}/bookings")
+def patient_bookings(user_id: str, _: str = Depends(require_api_key)):
+    items = [b for b in BOOKINGS.values() if b["user_id"] == user_id]
+    items.sort(key=lambda x: x.get("date", ""), reverse=True)
+    return {"user_id": user_id, "count": len(items), "bookings": items}
+
+
+# ----- Tickets (SF5) -----
+@app.post("/mht/v1/tickets/callback")
+def create_ticket(body: TicketRequest, _: str = Depends(require_api_key)):
+    tid = make_id("TKT")
+    priority = body.priority if body.priority in ("high", "normal") else "normal"
+    if body.reason == "crisis_flag":
+        priority = "high"
+    record = {
+        "ticket_id": tid,
+        "user_id": body.user_id,
+        "reason": body.reason,
+        "priority": priority,
+        "status": "open",
+        "notes": body.notes,
+        "assessment_id": body.assessment_id,
+        "created_at": datetime.utcnow().isoformat() + "Z",
+    }
+    TICKETS[tid] = record
+    return {"created": True, **record}
+
+
+@app.get("/mht/v1/tickets")
+def list_tickets(status: Optional[str] = None, _: str = Depends(require_api_key)):
+    items = list(TICKETS.values())
+    if status:
+        items = [t for t in items if t.get("status") == status]
+    items.sort(key=lambda x: (0 if x.get("priority") == "high" else 1, x.get("created_at", "")), reverse=False)
+    return {"count": len(items), "tickets": items}
+
+
+@app.get("/mht/v1/tickets/{ticket_id}")
+def get_ticket(ticket_id: str, _: str = Depends(require_api_key)):
+    t = TICKETS.get(ticket_id)
+    if not t:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+    return t
