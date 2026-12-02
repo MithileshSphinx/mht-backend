@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>MHT Phoenix Mock DB</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;font:14px -apple-system,Segoe UI,Roboto,sans-serif;background:#eef1f6;color:#1a2330}
+    header{background:#5B21B6;color:#fff;padding:10px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+    header b{font-size:15px}
+    header input{padding:6px 9px;border:0;border-radius:4px;font:13px monospace}
+    header input#key{width:200px}
+    header input#base{width:280px}
+    .wrap{display:flex;height:calc(100vh - 48px)}
+    aside{width:230px;background:#fff;border-right:1px solid #ccd3de;overflow:auto;flex:none}
+    aside h3{margin:0;padding:9px 12px;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#5a6676;border-bottom:1px solid #e3e8ef}
+    aside a{display:flex;justify-content:space-between;padding:7px 12px;cursor:pointer;border-bottom:1px solid #f1f4f8;color:#1a2330;text-decoration:none}
+    aside a:hover{background:#EDE9FE}aside a i{font-style:normal;color:#8a94a3;font-size:12px}
+    main{flex:1;display:flex;flex-direction:column;overflow:hidden;padding:12px;gap:9px}
+    textarea{width:100%;height:90px;font:13px Consolas,monospace;padding:9px;border:1px solid #c3ccd9;border-radius:5px;resize:vertical}
+    button{background:#5B21B6;color:#fff;border:0;padding:7px 15px;border-radius:5px;cursor:pointer;font-size:13px}
+    button.g{background:#e7ebf1;color:#2a3545}
+    button.okb{background:#059669}
+    #msg{font-size:13px;padding:7px 10px;border-radius:5px;display:none}
+    .ok{background:#e4f5e9;color:#176334;display:block!important}
+    .err{background:#fdeaea;color:#9b1c1c;display:block!important;font:12px monospace}
+    .res{flex:1;overflow:auto;background:#fff;border:1px solid #ccd3de;border-radius:5px}
+    table{border-collapse:collapse;width:100%;font-size:13px}
+    th{position:sticky;top:0;background:#f4f6fa;text-align:left;padding:7px 9px;border-bottom:2px solid #ccd3de;white-space:nowrap}
+    td{padding:6px 9px;border-bottom:1px solid #eef1f5;white-space:nowrap;max-width:320px;overflow:hidden;text-overflow:ellipsis}
+    tr:hover td{background:#f7faff}.null{color:#aab2bd;font-style:italic}
+    .bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+    .panel{background:#fff;border:1px solid #ccd3de;border-radius:8px;padding:12px;display:none}
+    .panel.show{display:block}
+    .panel h4{margin:0 0 10px;font-size:13px;color:#5B21B6}
+    .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px}
+    .grid label{font-size:11px;color:#5a6676;display:block;margin-bottom:3px}
+    .grid input,.grid select{width:100%;padding:6px 8px;border:1px solid #c3ccd9;border-radius:4px;font:13px inherit}
+  </style>
+</head>
+<body>
+<header>
+  <b>MHT Phoenix Mock DB</b>
+  <span style="font-size:12px">Base URL</span>
+  <input id="base" type="text" placeholder="https://mht-backend-xj2a.onrender.com">
+  <span style="font-size:12px">API key</span>
+  <input id="key" type="password" placeholder="mht-dev-key-112233">
+  <button class="g" onclick="loadTables()">Connect</button>
+  <span id="ver" style="font-size:12px;opacity:.85"></span>
+</header>
+<div class="wrap">
+  <aside>
+    <h3>Tables</h3>
+    <div id="tabs"></div>
+    <h3>Quick actions</h3>
+    <a onclick="showAdd()">➕ Add patient</a>
+    <a onclick="ex(0)">📋 All users</a>
+    <a onclick="ex(1)">📋 Patients only</a>
+    <a onclick="ex(2)">📋 Clinicians</a>
+  </aside>
+  <main>
+    <div class="panel" id="addPanel">
+      <h4>Add patient / staff</h4>
+      <div class="grid">
+        <div><label>User ID</label><input id="f_id" placeholder="usr_010"></div>
+        <div><label>Role</label>
+          <select id="f_role"><option value="patient">patient</option><option value="clinician">clinician</option></select>
+        </div>
+        <div><label>Mobile</label><input id="f_mobile" placeholder="9876543219"></div>
+        <div><label>DOB (YYYY-MM-DD)</label><input id="f_dob" placeholder="1992-03-10"></div>
+        <div><label>Phone last 4</label><input id="f_last4" placeholder="3219"></div>
+        <div><label>Clinic ID</label><input id="f_clinic" value="clinic_01"></div>
+        <div><label>MRN (optional)</label><input id="f_mrn" placeholder="MRN-1010"></div>
+      </div>
+      <div class="bar" style="margin-top:10px">
+        <button class="okb" onclick="addUser()">Save to database</button>
+        <button class="g" onclick="hideAdd()">Cancel</button>
+      </div>
+    </div>
+    <textarea id="sql" spellcheck="false">SELECT * FROM users LIMIT 50</textarea>
+    <div class="bar">
+      <button onclick="run()">Run</button>
+      <button class="g" onclick="ex(0)">Example: all users</button>
+      <button class="g" onclick="ex(3)">Example: insert patient</button>
+      <span id="count" style="font-size:12px;color:#5a6676"></span>
+    </div>
+    <div id="msg"></div>
+    <div class="res"><table id="out"></table></div>
+  </main>
+</div>
+<script>
+var K=document.getElementById('key'), B=document.getElementById('base'), M=document.getElementById('msg');
+K.value=localStorage.getItem('mht_key')||'mht-dev-key-112233';
+B.value=localStorage.getItem('mht_base')||'https://mht-backend-xj2a.onrender.com';
+function say(t,c){M.className=c;M.textContent=t}
+function base(){return (B.value||'').replace(/\/$/,'')}
+async function api(path,o){
+  localStorage.setItem('mht_key',K.value);
+  localStorage.setItem('mht_base',B.value);
+  o=o||{};
+  o.headers=Object.assign({'x-api-key':K.value,'Content-Type':'application/json'},o.headers||{});
+  var r=await fetch(base()+path,o);
+  var d=await r.json().catch(function(){return {detail:r.statusText}});
+  if(!r.ok) throw new Error((d.detail&&(typeof d.detail==='string'?d.detail:JSON.stringify(d.detail)))||d.error||('HTTP '+r.status));
+  return d;
+}
+async function loadTables(){
+  try{
+    var d=await api('/mht/v1/admin/db/tables');
+    document.getElementById('tabs').innerHTML=d.tables.map(function(t){
+      return '<a onclick="pick(\''+t.table+'\')">'+t.table+'<i>'+t.rows+'</i></a>';
+    }).join('')||'<a>No tables</a>';
+    try{
+      var h=await api('/mht/v1/health');
+      document.getElementById('ver').textContent=h.service+' · '+h.version;
+    }catch(e){document.getElementById('ver').textContent='connected';}
+    say('Connected. '+d.tables.length+' table(s).','ok');
+  }catch(e){say(e.message,'err')}
+}
+function pick(t){document.getElementById('sql').value='SELECT * FROM '+t+' LIMIT 200';run()}
+async function run(){
+  var s=document.getElementById('sql').value.trim();
+  say('Running...','ok');
+  try{
+    var d=await api('/mht/v1/admin/db/sql',{method:'POST',body:JSON.stringify({sql:s})});
+    var o=document.getElementById('out');
+    if(d.columns){
+      o.innerHTML='<tr>'+d.columns.map(function(c){return '<th>'+c+'</th>'}).join('')+'</tr>'+
+        d.rows.map(function(r){return '<tr>'+r.map(function(v){
+          return '<td>'+(v===null?'<span class="null">null</span>':String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;'))+'</td>';
+        }).join('')+'</tr>'}).join('');
+      document.getElementById('count').textContent=d.count+' row(s)';
+      say(d.count+' row(s).','ok');
+    }else{
+      o.innerHTML='';
+      document.getElementById('count').textContent='';
+      say((d.statement||'OK')+' — '+d.changed+' row(s) changed. Saved.','ok');
+      loadTables();
+    }
+  }catch(e){say(e.message,'err')}
+}
+function showAdd(){document.getElementById('addPanel').classList.add('show')}
+function hideAdd(){document.getElementById('addPanel').classList.remove('show')}
+async function addUser(){
+  var body={
+    id:document.getElementById('f_id').value.trim(),
+    role:document.getElementById('f_role').value,
+    mobile:document.getElementById('f_mobile').value.trim(),
+    dob:document.getElementById('f_dob').value.trim(),
+    phone_last4:document.getElementById('f_last4').value.trim(),
+    clinic_id:document.getElementById('f_clinic').value.trim()||'clinic_01',
+    mrn:document.getElementById('f_mrn').value.trim()||null
+  };
+  if(!body.id||!body.dob||!body.phone_last4){say('id, dob, phone_last4 required','err');return}
+  try{
+    var d=await api('/mht/v1/admin/users',{method:'POST',body:JSON.stringify(body)});
+    say('Saved '+d.id+' ('+d.role+'). Auth verify will work with this DOB + last4.','ok');
+    hideAdd();
+    document.getElementById('sql').value="SELECT * FROM users WHERE id='"+body.id+"'";
+    run();
+  }catch(e){say(e.message,'err')}
+}
+function ex(n){
+  if(n===0) document.getElementById('sql').value='SELECT id, role, mobile, dob, phone_last4, clinic_id, mrn, is_locked FROM users LIMIT 100';
+  if(n===1) document.getElementById('sql').value="SELECT * FROM users WHERE role='patient'";
+  if(n===2) document.getElementById('sql').value="SELECT * FROM users WHERE role='clinician'";
+  if(n===3) document.getElementById('sql').value=
+"INSERT INTO users (id, mobile, role, clinic_id, dob, phone_last4, is_locked, mrn)\nVALUES ('usr_099','9876500099','patient','clinic_01','1995-01-20','0099',0,'MRN-1099')";
+  if(n!==3) run();
+}
+document.getElementById('sql').addEventListener('keydown',function(e){
+  if((e.ctrlKey||e.metaKey)&&e.key==='Enter') run();
+});
+if(K.value&&B.value) loadTables();
+</script>
+</body>
+</html>

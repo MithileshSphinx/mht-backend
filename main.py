@@ -12,6 +12,10 @@ from sqlalchemy.orm import Session
 
 from database import get_db, engine, Base
 from models import User
+from sqlalchemy import text
+from fastapi.responses import HTMLResponse
+import re
+import os
 
 load_dotenv()
 
@@ -563,3 +567,136 @@ def get_ticket(ticket_id: str, _: str = Depends(require_api_key)):
     if not t:
         raise HTTPException(status_code=404, detail="Ticket not found")
     return t
+class AdminSQLRequest(BaseModel):
+    sql: str
+
+
+class AdminUserCreate(BaseModel):
+    id: str = Field(..., example="usr_010")
+    role: str = Field(default="patient", example="patient")
+    mobile: Optional[str] = Field(default=None, example="9876543219")
+    dob: str = Field(..., example="1992-03-10")
+    phone_last4: str = Field(..., example="3219")
+    clinic_id: str = Field(default="clinic_01")
+    mrn: Optional[str] = None
+    email: Optional[str] = None
+
+
+@app.get("/admin/db", response_class=HTMLResponse)
+def admin_db_page():
+    """Serve Mock DB UI (same idea as Banking Mock DB)."""
+    # Prefer file next to main.py
+    path = os.path.join(os.path.dirname(__file__), "admin_db.html")
+    if not os.path.isfile(path):
+        path = os.path.join(os.getcwd(), "admin_db.html")
+    if os.path.isfile(path):
+        with open(path, "r", encoding="utf-8") as f:
+            return HTMLResponse(f.read())
+    return HTMLResponse("<h1>admin_db.html missing</h1><p>Upload admin_db.html next to main.py</p>", status_code=404)
+
+
+@app.get("/mht/v1/admin/db/tables")
+def admin_tables(_: str = Depends(require_api_key), db: Session = Depends(get_db)):
+    rows = db.execute(text(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+    )).fetchall()
+    tables = []
+    for (name,) in rows:
+        cnt = db.execute(text(f"SELECT COUNT(*) FROM [{name}]")).scalar()
+        tables.append({"table": name, "rows": cnt})
+    return {"tables": tables}
+
+
+@app.post("/mht/v1/admin/db/sql")
+def admin_sql(body: AdminSQLRequest, _: str = Depends(require_api_key), db: Session = Depends(get_db)):
+    sql = (body.sql or "").strip()
+    if not sql:
+        raise HTTPException(400, detail="Empty SQL")
+    if not _ALLOWED.search(sql):
+        raise HTTPException(400, detail="Only SELECT, INSERT, UPDATE, DELETE allowed")
+    if _FORBIDDEN.search(sql):
+        raise HTTPException(400, detail="Forbidden statement")
+
+    # Multiple statements not allowed
+    if ";" in sql.rstrip().rstrip(";"):
+        raise HTTPException(400, detail="One statement only")
+
+    upper = sql.lstrip().upper()
+    try:
+        if upper.startswith("SELECT"):
+            result = db.execute(text(sql))
+            cols = list(result.keys())
+            data = result.fetchall()
+            return {
+                "columns": cols,
+                "rows": [list(r) for r in data],
+                "count": len(data),
+            }
+        else:
+            result = db.execute(text(sql))
+            db.commit()
+            return {
+                "statement": upper.split()[0],
+                "changed": result.rowcount if result.rowcount is not None else 0,
+            }
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(400, detail=str(e))
+
+
+@app.post("/mht/v1/admin/users")
+def admin_create_user(body: AdminUserCreate, _: str = Depends(require_api_key), db: Session = Depends(get_db)):
+    if body.role not in ("patient", "clinician"):
+        raise HTTPException(400, detail="role must be patient or clinician")
+    if len(body.phone_last4) != 4 or not body.phone_last4.isdigit():
+        raise HTTPException(400, detail="phone_last4 must be 4 digits")
+    existing = db.query(User).filter(User.id == body.id).first()
+    if existing:
+        raise HTTPException(409, detail="User id already exists")
+    # Also block duplicate dob+last4 for auth uniqueness
+    dup = db.query(User).filter(User.dob == body.dob, User.phone_last4 == body.phone_last4).first()
+    if dup:
+        raise HTTPException(409, detail="Another user already has this dob + phone_last4")
+
+    u = User(
+        id=body.id,
+        mobile=body.mobile,
+        email=body.email,
+        mrn=body.mrn,
+        role=body.role,
+        clinic_id=body.clinic_id or "clinic_01",
+        dob=body.dob,
+        phone_last4=body.phone_last4,
+        is_locked=False,
+    )
+    db.add(u)
+    db.commit()
+    return {
+        "created": True,
+        "id": u.id,
+        "role": u.role,
+        "dob": u.dob,
+        "phone_last4": u.phone_last4,
+        "mobile": u.mobile,
+    }
+
+
+@app.get("/mht/v1/admin/users")
+def admin_list_users(_: str = Depends(require_api_key), db: Session = Depends(get_db)):
+    users = db.query(User).all()
+    return {
+        "count": len(users),
+        "users": [
+            {
+                "id": u.id,
+                "role": u.role,
+                "mobile": u.mobile,
+                "dob": u.dob,
+                "phone_last4": u.phone_last4,
+                "clinic_id": getattr(u, "clinic_id", None),
+                "mrn": getattr(u, "mrn", None),
+                "is_locked": getattr(u, "is_locked", False),
+            }
+            for u in users
+        ],
+    }
