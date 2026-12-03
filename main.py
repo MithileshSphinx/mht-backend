@@ -13,8 +13,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from database import get_db, engine, Base
-from models import User
+from database import get_db, engine, Base, SessionLocal
+from models import User, Assessment, AssessmentAnswer, Booking, Ticket
 
 load_dotenv()
 
@@ -22,7 +22,6 @@ API_KEY = os.getenv("API_KEY", "mht-dev-key-112233")
 UPSTASH_REDIS_URL = os.getenv("UPSTASH_REDIS_URL", "")
 UPSTASH_REDIS_TOKEN = os.getenv("UPSTASH_REDIS_TOKEN", "")
 
-# Admin SQL guards
 _ALLOWED = re.compile(r"^\s*(SELECT|INSERT|UPDATE|DELETE)\b", re.I | re.S)
 _FORBIDDEN = re.compile(r"\b(DROP|ALTER|ATTACH|DETACH|PRAGMA)\b", re.I)
 
@@ -83,11 +82,6 @@ def cache_delete(key: str):
     MEMORY_STORE.pop(key, None)
 
 
-ASSESSMENTS: Dict[str, dict] = {}
-HISTORY: Dict[str, List[dict]] = {}
-BOOKINGS: Dict[str, dict] = {}
-TICKETS: Dict[str, dict] = {}
-
 SLOT_MAP = {
     0: ["09:00", "10:30", "14:00", "16:00"],
     1: ["09:00", "11:00", "15:00"],
@@ -98,7 +92,7 @@ SLOT_MAP = {
     6: [],
 }
 
-app = FastAPI(title="MHT Phoenix API", version="1.1")
+app = FastAPI(title="MHT Phoenix API", version="1.2")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -113,9 +107,17 @@ except Exception as e:
     print(f"Table create warning: {e}")
 
 
-def seed_users():
-    """Create demo users if missing (Render SQLite resets on redeploy)."""
-    from database import SessionLocal
+def now_iso() -> str:
+    return datetime.utcnow().isoformat() + "Z"
+
+
+def make_id(prefix: str) -> str:
+    stamp = datetime.utcnow().strftime("%Y%m%d%H%M%S")
+    rand = "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
+    return f"{prefix}-{stamp}-{rand}"
+
+
+def seed_all():
     db = SessionLocal()
     try:
         users = [
@@ -138,9 +140,77 @@ def seed_users():
         for u in users:
             if not db.query(User).filter(User.id == u["id"]).first():
                 row = {k: v for k, v in u.items() if hasattr(User, k)}
+                row["created_at"] = now_iso()
                 db.add(User(**row))
-                print("Seeded", u["id"])
+                print("Seeded user", u["id"])
         db.commit()
+
+        # Demo completed assessments (only if empty)
+        if db.query(Assessment).count() == 0:
+            demos = [
+                ("ASM-DEMO-PHQ9-001", "usr_001", "PHQ-9", 12, "Moderate",
+                 "Your score is in the moderate range. Tracking progress and a follow-up can help.",
+                 False, {"1": 1, "2": 2, "3": 1, "4": 2, "5": 1, "6": 1, "7": 2, "8": 1, "9": 0}, "2026-11-20T10:15:00Z"),
+                ("ASM-DEMO-GAD7-001", "usr_001", "GAD-7", 8, "Mild",
+                 "Your score is in the mild range. Continue self-care and monitor how you feel.",
+                 False, {"1": 1, "2": 1, "3": 2, "4": 1, "5": 1, "6": 1, "7": 1}, "2026-11-10T09:00:00Z"),
+                ("ASM-DEMO-PHQ9-004", "usr_004", "PHQ-9", 6, "Mild",
+                 "Your score is in the mild range. Continue self-care and monitor how you feel.",
+                 False, {"1": 1, "2": 1, "3": 0, "4": 1, "5": 1, "6": 0, "7": 1, "8": 1, "9": 0}, "2026-11-25T14:30:00Z"),
+                ("ASM-DEMO-PHQ9-008", "usr_008", "PHQ-9", 17, "Moderately Severe",
+                 "Your score is moderately severe. A follow-up with your care team is recommended.",
+                 False, {"1": 2, "2": 2, "3": 2, "4": 2, "5": 1, "6": 2, "7": 2, "8": 2, "9": 0}, "2026-11-28T11:00:00Z"),
+                ("ASM-DEMO-PHQ9-012", "usr_012", "PHQ-9", 19, "Moderately Severe",
+                 "Your score is moderately severe. A follow-up with your care team is recommended.",
+                 True, {"1": 2, "2": 3, "3": 2, "4": 2, "5": 2, "6": 2, "7": 2, "8": 2, "9": 2}, "2026-11-30T16:45:00Z"),
+                ("ASM-DEMO-GAD7-007", "usr_007", "GAD-7", 14, "Moderate",
+                 "Your score is in the moderate range. A follow-up with your care team is recommended.",
+                 False, {"1": 2, "2": 2, "3": 2, "4": 2, "5": 2, "6": 2, "7": 2}, "2026-11-22T08:20:00Z"),
+            ]
+            for aid, uid, typ, score, band, msg, crisis, answers, completed in demos:
+                db.add(Assessment(
+                    id=aid, user_id=uid, type=typ, status="completed",
+                    score=score, band=band, message=msg, crisis_flag=crisis,
+                    started_at=completed, completed_at=completed,
+                ))
+                for qid, val in answers.items():
+                    db.add(AssessmentAnswer(assessment_id=aid, question_id=int(qid), value=int(val)))
+            print("Seeded assessments + answers")
+
+        if db.query(Booking).count() == 0:
+            for b in [
+                ("BK-DEMO-001", "BK-20261208-1030", "usr_001", "PHQ-9", "2026-12-08", "10:30", "24h"),
+                ("BK-DEMO-002", "BK-20261209-1100", "usr_004", "GAD-7", "2026-12-09", "11:00", "24h"),
+                ("BK-DEMO-003", "BK-20261210-1400", "usr_009", "PHQ-9", "2026-12-10", "14:00", "1h"),
+            ]:
+                db.add(Booking(
+                    id=b[0], reference=b[1], user_id=b[2], type=b[3],
+                    date=b[4], time=b[5], reminder=b[6], status="confirmed",
+                    created_at=now_iso(),
+                ))
+            print("Seeded bookings")
+
+        if db.query(Ticket).count() == 0:
+            for t in [
+                ("TKT-DEMO-001", "usr_012", "crisis_flag", "high", "PHQ-9 item 9 positive — auto ticket", "ASM-DEMO-PHQ9-012"),
+                ("TKT-DEMO-002", "usr_010", "callback", "normal", "Patient requested call back", None),
+                ("TKT-DEMO-003", "usr_008", "callback", "normal", "Follow-up for moderately severe PHQ-9", "ASM-DEMO-PHQ9-008"),
+            ]:
+                db.add(Ticket(
+                    id=t[0], user_id=t[1], reason=t[2], priority=t[3],
+                    status="open", notes=t[4], assessment_id=t[5], created_at=now_iso(),
+                ))
+            print("Seeded tickets")
+
+        db.commit()
+        print(
+            "DB ready:",
+            f"users={db.query(User).count()},",
+            f"assessments={db.query(Assessment).count()},",
+            f"answers={db.query(AssessmentAnswer).count()},",
+            f"bookings={db.query(Booking).count()},",
+            f"tickets={db.query(Ticket).count()}",
+        )
     except Exception as e:
         print(f"Seed warning: {e}")
         db.rollback()
@@ -148,175 +218,13 @@ def seed_users():
         db.close()
 
 
-seed_users()
-
-def seed_demo_data():
-    """Load sample assessments, history, bookings, tickets into memory (demo only)."""
-    global HISTORY, BOOKINGS, TICKETS
-
-    # Skip if already loaded (same process)
-    if HISTORY:
-        print("Demo data already present — skip reseed")
-        return
-
-    # ----- Completed assessments (history) -----
-    HISTORY["usr_001"] = [
-        {
-            "assessment_id": "ASM-DEMO-PHQ9-001",
-            "type": "PHQ-9",
-            "score": 12,
-            "band": "Moderate",
-            "message": "Your score is in the moderate range. Tracking progress and a follow-up can help.",
-            "crisis_flag": False,
-            "answers": {"1": 1, "2": 2, "3": 1, "4": 2, "5": 1, "6": 1, "7": 2, "8": 1, "9": 0},
-            "completed_at": "2026-11-20T10:15:00Z",
-        },
-        {
-            "assessment_id": "ASM-DEMO-GAD7-001",
-            "type": "GAD-7",
-            "score": 8,
-            "band": "Mild",
-            "message": "Your score is in the mild range. Continue self-care and monitor how you feel.",
-            "crisis_flag": False,
-            "answers": {"1": 1, "2": 1, "3": 2, "4": 1, "5": 1, "6": 1, "7": 1},
-            "completed_at": "2026-11-10T09:00:00Z",
-        },
-    ]
-    HISTORY["usr_004"] = [
-        {
-            "assessment_id": "ASM-DEMO-PHQ9-004",
-            "type": "PHQ-9",
-            "score": 6,
-            "band": "Mild",
-            "message": "Your score is in the mild range. Continue self-care and monitor how you feel.",
-            "crisis_flag": False,
-            "answers": {"1": 1, "2": 1, "3": 0, "4": 1, "5": 1, "6": 0, "7": 1, "8": 1, "9": 0},
-            "completed_at": "2026-11-25T14:30:00Z",
-        }
-    ]
-    HISTORY["usr_008"] = [
-        {
-            "assessment_id": "ASM-DEMO-PHQ9-008",
-            "type": "PHQ-9",
-            "score": 17,
-            "band": "Moderately Severe",
-            "message": "Your score is moderately severe. A follow-up with your care team is recommended.",
-            "crisis_flag": False,
-            "answers": {"1": 2, "2": 2, "3": 2, "4": 2, "5": 1, "6": 2, "7": 2, "8": 2, "9": 0},
-            "completed_at": "2026-11-28T11:00:00Z",
-        }
-    ]
-    HISTORY["usr_012"] = [
-        {
-            "assessment_id": "ASM-DEMO-PHQ9-012",
-            "type": "PHQ-9",
-            "score": 19,
-            "band": "Moderately Severe",
-            "message": "Your score is moderately severe. A follow-up with your care team is recommended.",
-            "crisis_flag": True,
-            "answers": {"1": 2, "2": 3, "3": 2, "4": 2, "5": 2, "6": 2, "7": 2, "8": 2, "9": 2},
-            "completed_at": "2026-11-30T16:45:00Z",
-        }
-    ]
-    HISTORY["usr_007"] = [
-        {
-            "assessment_id": "ASM-DEMO-GAD7-007",
-            "type": "GAD-7",
-            "score": 14,
-            "band": "Moderate",
-            "message": "Your score is in the moderate range. A follow-up with your care team is recommended.",
-            "crisis_flag": False,
-            "answers": {"1": 2, "2": 2, "3": 2, "4": 2, "5": 2, "6": 2, "7": 2},
-            "completed_at": "2026-11-22T08:20:00Z",
-        }
-    ]
-
-    # ----- Bookings -----
-    BOOKINGS["BK-DEMO-001"] = {
-        "booking_id": "BK-DEMO-001",
-        "reference": "BK-20261208-1030",
-        "user_id": "usr_001",
-        "type": "PHQ-9",
-        "date": "2026-12-08",
-        "time": "10:30",
-        "reminder": "24h",
-        "status": "confirmed",
-        "created_at": "2026-12-01T09:00:00Z",
-    }
-    BOOKINGS["BK-DEMO-002"] = {
-        "booking_id": "BK-DEMO-002",
-        "reference": "BK-20261209-1100",
-        "user_id": "usr_004",
-        "type": "GAD-7",
-        "date": "2026-12-09",
-        "time": "11:00",
-        "reminder": "24h",
-        "status": "confirmed",
-        "created_at": "2026-12-01T10:00:00Z",
-    }
-    BOOKINGS["BK-DEMO-003"] = {
-        "booking_id": "BK-DEMO-003",
-        "reference": "BK-20261210-1400",
-        "user_id": "usr_009",
-        "type": "PHQ-9",
-        "date": "2026-12-10",
-        "time": "14:00",
-        "reminder": "1h",
-        "status": "confirmed",
-        "created_at": "2026-12-02T08:00:00Z",
-    }
-
-    # ----- Tickets -----
-    TICKETS["TKT-DEMO-001"] = {
-        "ticket_id": "TKT-DEMO-001",
-        "user_id": "usr_012",
-        "reason": "crisis_flag",
-        "priority": "high",
-        "status": "open",
-        "notes": "PHQ-9 item 9 positive — auto ticket from assessment",
-        "assessment_id": "ASM-DEMO-PHQ9-012",
-        "created_at": "2026-11-30T16:46:00Z",
-    }
-    TICKETS["TKT-DEMO-002"] = {
-        "ticket_id": "TKT-DEMO-002",
-        "user_id": "usr_010",
-        "reason": "callback",
-        "priority": "normal",
-        "status": "open",
-        "notes": "Patient requested call back after mild score",
-        "assessment_id": None,
-        "created_at": "2026-12-01T11:00:00Z",
-    }
-    TICKETS["TKT-DEMO-003"] = {
-        "ticket_id": "TKT-DEMO-003",
-        "user_id": "usr_008",
-        "reason": "callback",
-        "priority": "normal",
-        "status": "open",
-        "notes": "Follow-up for moderately severe PHQ-9",
-        "assessment_id": "ASM-DEMO-PHQ9-008",
-        "created_at": "2026-11-28T11:15:00Z",
-    }
-
-    print(
-        "Demo data loaded:",
-        f"history users={len(HISTORY)},",
-        f"bookings={len(BOOKINGS)},",
-        f"tickets={len(TICKETS)}",
-    )
-
+seed_all()
 
 
 def require_api_key(x_api_key: Optional[str] = Header(None)):
     if not x_api_key or x_api_key != API_KEY:
         raise HTTPException(status_code=401, detail="Invalid or missing x-api-key")
     return x_api_key
-
-
-def make_id(prefix: str) -> str:
-    stamp = datetime.utcnow().strftime("%Y%m%d%H%M%S")
-    rand = "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
-    return f"{prefix}-{stamp}-{rand}"
 
 
 PHQ9 = [
@@ -367,6 +275,7 @@ def score_band(assessment_type: str, total: int) -> dict:
     return {"band": "Minimal", "message": "Your score is in the minimal range. Keep monitoring how you feel."}
 
 
+# ----- Schemas -----
 class AuthVerifyRequest(BaseModel):
     dob: str = Field(..., example="1990-05-15")
     phone_last4: str = Field(..., example="3210")
@@ -380,6 +289,17 @@ class OTPSendRequest(BaseModel):
 class OTPVerifyRequest(BaseModel):
     challenge_id: str
     code: str
+
+
+class RegisterRequest(BaseModel):
+    id: Optional[str] = None
+    mobile: str = Field(..., example="9876543299")
+    dob: str = Field(..., example="1994-06-01")
+    phone_last4: Optional[str] = None
+    role: str = Field(default="patient")
+    clinic_id: str = Field(default="clinic_01")
+    email: Optional[str] = None
+    mrn: Optional[str] = None
 
 
 class AssessmentStartRequest(BaseModel):
@@ -428,21 +348,24 @@ class AdminUserCreate(BaseModel):
     email: Optional[str] = None
 
 
+# ----- Health -----
 @app.get("/mht/v1/health")
 def health():
     return {
         "status": "ok",
         "service": "MHT Phoenix API",
-        "version": "1.1",
+        "version": "1.2",
         "redis": "upstash" if redis_client else "memory",
+        "db": "sqlite",
     }
 
 
 @app.get("/")
 def root():
-    return {"message": "MHT Phoenix API", "docs": "/docs"}
+    return {"message": "MHT Phoenix API", "docs": "/docs", "admin": "/admin/db"}
 
 
+# ----- Auth -----
 @app.post("/mht/v1/auth/verify")
 def auth_verify(body: AuthVerifyRequest, db: Session = Depends(get_db), _: str = Depends(require_api_key)):
     user = db.query(User).filter(User.dob == body.dob, User.phone_last4 == body.phone_last4).first()
@@ -507,6 +430,48 @@ def otp_verify(body: OTPVerifyRequest, db: Session = Depends(get_db), _: str = D
     }
 
 
+@app.post("/mht/v1/auth/register")
+def auth_register(body: RegisterRequest, db: Session = Depends(get_db), _: str = Depends(require_api_key)):
+    """Patient/staff self-registration — writes to users table (visible in Mock DB)."""
+    last4 = body.phone_last4 or (body.mobile[-4:] if body.mobile and len(body.mobile) >= 4 else None)
+    if not last4 or len(last4) != 4 or not last4.isdigit():
+        raise HTTPException(status_code=400, detail="phone_last4 required (or mobile with 4+ digits)")
+    if body.role not in ("patient", "clinician"):
+        raise HTTPException(status_code=400, detail="role must be patient or clinician")
+    dup = db.query(User).filter(User.dob == body.dob, User.phone_last4 == last4).first()
+    if dup:
+        raise HTTPException(status_code=409, detail="User already exists for this dob + phone_last4")
+    uid = body.id or make_id("USR").replace("USR-", "usr_").lower()[:12]
+    if db.query(User).filter(User.id == uid).first():
+        uid = make_id("usr").lower()
+    u = User(
+        id=uid,
+        mobile=body.mobile,
+        email=body.email,
+        mrn=body.mrn,
+        role=body.role,
+        clinic_id=body.clinic_id or "clinic_01",
+        dob=body.dob,
+        phone_last4=last4,
+        is_locked=False,
+        created_at=now_iso(),
+    )
+    db.add(u)
+    db.commit()
+    return {
+        "registered": True,
+        "user": {
+            "userId": u.id,
+            "role": u.role,
+            "dob": u.dob,
+            "phone_last4": u.phone_last4,
+            "mobile": u.mobile,
+            "clinicId": u.clinic_id,
+        },
+    }
+
+
+# ----- Assessments (persisted) -----
 @app.get("/mht/v1/assessments/available")
 def assessments_available(_: str = Depends(require_api_key)):
     return {
@@ -518,7 +483,7 @@ def assessments_available(_: str = Depends(require_api_key)):
 
 
 @app.post("/mht/v1/assessments/start")
-def assessment_start(body: AssessmentStartRequest, _: str = Depends(require_api_key)):
+def assessment_start(body: AssessmentStartRequest, db: Session = Depends(get_db), _: str = Depends(require_api_key)):
     atype = body.assessment_type.upper().replace(" ", "")
     if atype in ("PHQ9", "PHQ-9"):
         atype, questions = "PHQ-9", PHQ9
@@ -526,16 +491,19 @@ def assessment_start(body: AssessmentStartRequest, _: str = Depends(require_api_
         atype, questions = "GAD-7", GAD7
     else:
         raise HTTPException(status_code=400, detail="assessment_type must be PHQ-9 or GAD-7")
+    if not db.query(User).filter(User.id == body.user_id).first():
+        raise HTTPException(status_code=404, detail="User not found")
     assessment_id = make_id("ASM")
-    ASSESSMENTS[assessment_id] = {
-        "id": assessment_id,
-        "user_id": body.user_id,
-        "type": atype,
-        "answers": {},
-        "crisis": False,
-        "status": "in_progress",
-        "started_at": datetime.utcnow().isoformat() + "Z",
-    }
+    row = Assessment(
+        id=assessment_id,
+        user_id=body.user_id,
+        type=atype,
+        status="in_progress",
+        crisis_flag=False,
+        started_at=now_iso(),
+    )
+    db.add(row)
+    db.commit()
     return {
         "assessment_id": assessment_id,
         "type": atype,
@@ -546,17 +514,30 @@ def assessment_start(body: AssessmentStartRequest, _: str = Depends(require_api_
 
 
 @app.post("/mht/v1/assessments/answer")
-def assessment_answer(body: AssessmentAnswerRequest, _: str = Depends(require_api_key)):
-    asm = ASSESSMENTS.get(body.assessment_id)
-    if not asm or asm["status"] != "in_progress":
+def assessment_answer(body: AssessmentAnswerRequest, db: Session = Depends(get_db), _: str = Depends(require_api_key)):
+    asm = db.query(Assessment).filter(Assessment.id == body.assessment_id).first()
+    if not asm or asm.status != "in_progress":
         raise HTTPException(status_code=404, detail="Assessment not found or already completed")
-    asm["answers"][str(body.question_id)] = body.value
+    existing = (
+        db.query(AssessmentAnswer)
+        .filter(AssessmentAnswer.assessment_id == body.assessment_id, AssessmentAnswer.question_id == body.question_id)
+        .first()
+    )
+    if existing:
+        existing.value = body.value
+    else:
+        db.add(AssessmentAnswer(
+            assessment_id=body.assessment_id,
+            question_id=body.question_id,
+            value=body.value,
+        ))
     crisis = False
-    if asm["type"] == "PHQ-9" and body.question_id == 9 and body.value > 0:
+    if asm.type == "PHQ-9" and body.question_id == 9 and body.value > 0:
         crisis = True
-        asm["crisis"] = True
-    total = 9 if asm["type"] == "PHQ-9" else 7
-    answered = len(asm["answers"])
+        asm.crisis_flag = True
+    db.commit()
+    answered = db.query(AssessmentAnswer).filter(AssessmentAnswer.assessment_id == body.assessment_id).count()
+    total = 9 if asm.type == "PHQ-9" else 7
     return {
         "saved": True,
         "assessment_id": body.assessment_id,
@@ -570,67 +551,96 @@ def assessment_answer(body: AssessmentAnswerRequest, _: str = Depends(require_ap
 
 
 @app.post("/mht/v1/assessments/complete")
-def assessment_complete(body: AssessmentCompleteRequest, _: str = Depends(require_api_key)):
-    asm = ASSESSMENTS.get(body.assessment_id)
+def assessment_complete(body: AssessmentCompleteRequest, db: Session = Depends(get_db), _: str = Depends(require_api_key)):
+    asm = db.query(Assessment).filter(Assessment.id == body.assessment_id).first()
     if not asm:
         raise HTTPException(status_code=404, detail="Assessment not found")
-    total_q = 9 if asm["type"] == "PHQ-9" else 7
-    if len(asm["answers"]) < total_q:
-        raise HTTPException(status_code=400, detail=f"Incomplete: {len(asm['answers'])}/{total_q}")
-    total_score = sum(int(v) for v in asm["answers"].values())
-    band_info = score_band(asm["type"], total_score)
-    asm["status"] = "completed"
-    asm["score"] = total_score
-    asm["band"] = band_info["band"]
-    completed_at = datetime.utcnow().isoformat() + "Z"
-    record = {
-        "assessment_id": asm["id"],
-        "type": asm["type"],
-        "score": total_score,
-        "band": band_info["band"],
-        "message": band_info["message"],
-        "crisis_flag": asm.get("crisis", False),
-        "answers": asm["answers"],
-        "completed_at": completed_at,
-    }
-    HISTORY.setdefault(asm["user_id"], []).insert(0, record)
+    answers = db.query(AssessmentAnswer).filter(AssessmentAnswer.assessment_id == body.assessment_id).all()
+    total_q = 9 if asm.type == "PHQ-9" else 7
+    if len(answers) < total_q:
+        raise HTTPException(status_code=400, detail=f"Incomplete: {len(answers)}/{total_q}")
+    total_score = sum(a.value for a in answers)
+    band_info = score_band(asm.type, total_score)
+    asm.status = "completed"
+    asm.score = total_score
+    asm.band = band_info["band"]
+    asm.message = band_info["message"]
+    asm.completed_at = now_iso()
+    if any(a.question_id == 9 and a.value > 0 for a in answers) and asm.type == "PHQ-9":
+        asm.crisis_flag = True
+    db.commit()
 
     ticket = None
-    if asm.get("crisis"):
+    if asm.crisis_flag:
         tid = make_id("TKT")
+        t = Ticket(
+            id=tid,
+            user_id=asm.user_id,
+            reason="crisis_flag",
+            priority="high",
+            status="open",
+            notes="Auto ticket from PHQ-9 item 9",
+            assessment_id=asm.id,
+            created_at=now_iso(),
+        )
+        db.add(t)
+        db.commit()
         ticket = {
             "ticket_id": tid,
-            "user_id": asm["user_id"],
+            "user_id": asm.user_id,
             "reason": "crisis_flag",
             "priority": "high",
             "status": "open",
-            "assessment_id": asm["id"],
-            "created_at": completed_at,
+            "assessment_id": asm.id,
+            "created_at": t.created_at,
         }
-        TICKETS[tid] = ticket
 
     return {
         "completed": True,
-        "assessment_id": asm["id"],
-        "user_id": asm["user_id"],
-        "type": asm["type"],
+        "assessment_id": asm.id,
+        "user_id": asm.user_id,
+        "type": asm.type,
         "score": total_score,
         "band": band_info["band"],
         "message": band_info["message"],
-        "crisis_flag": asm.get("crisis", False),
-        "answers": asm["answers"],
+        "crisis_flag": asm.crisis_flag,
+        "answers": {str(a.question_id): a.value for a in answers},
         "ticket": ticket,
     }
 
 
 @app.get("/mht/v1/patients/{user_id}/history")
-def patient_history(user_id: str, _: str = Depends(require_api_key)):
-    items = HISTORY.get(user_id, [])
-    return {"user_id": user_id, "count": len(items), "latest": items[0] if items else None, "history": items}
+def patient_history(user_id: str, db: Session = Depends(get_db), _: str = Depends(require_api_key)):
+    items = (
+        db.query(Assessment)
+        .filter(Assessment.user_id == user_id, Assessment.status == "completed")
+        .order_by(Assessment.completed_at.desc())
+        .all()
+    )
+    history = []
+    for a in items:
+        ans = db.query(AssessmentAnswer).filter(AssessmentAnswer.assessment_id == a.id).all()
+        history.append({
+            "assessment_id": a.id,
+            "type": a.type,
+            "score": a.score,
+            "band": a.band,
+            "message": a.message,
+            "crisis_flag": a.crisis_flag,
+            "answers": {str(x.question_id): x.value for x in ans},
+            "completed_at": a.completed_at,
+        })
+    return {
+        "user_id": user_id,
+        "count": len(history),
+        "latest": history[0] if history else None,
+        "history": history,
+    }
 
 
+# ----- Schedule -----
 @app.get("/mht/v1/assessments/slots")
-def get_slots(date: str, _: str = Depends(require_api_key)):
+def get_slots(date: str, db: Session = Depends(get_db), _: str = Depends(require_api_key)):
     try:
         d = datetime.strptime(date, "%Y-%m-%d").date()
     except ValueError:
@@ -638,13 +648,14 @@ def get_slots(date: str, _: str = Depends(require_api_key)):
     if d < datetime.utcnow().date():
         return {"date": date, "slots": [], "message": "Past date"}
     slots = SLOT_MAP.get(d.weekday(), [])
-    booked = {b["time"] for b in BOOKINGS.values() if b.get("date") == date and b.get("status") == "confirmed"}
+    booked_rows = db.query(Booking).filter(Booking.date == date, Booking.status == "confirmed").all()
+    booked = {b.time for b in booked_rows}
     available = [s for s in slots if s not in booked]
     return {"date": date, "slots": available, "closed": len(slots) == 0}
 
 
 @app.post("/mht/v1/assessments/schedule")
-def schedule_assessment(body: ScheduleRequest, _: str = Depends(require_api_key)):
+def schedule_assessment(body: ScheduleRequest, db: Session = Depends(get_db), _: str = Depends(require_api_key)):
     try:
         d = datetime.strptime(body.date, "%Y-%m-%d").date()
     except ValueError:
@@ -654,10 +665,9 @@ def schedule_assessment(body: ScheduleRequest, _: str = Depends(require_api_key)
     allowed = SLOT_MAP.get(d.weekday(), [])
     if body.time not in allowed:
         raise HTTPException(status_code=400, detail="Time slot not available that day")
-    taken = any(
-        b.get("date") == body.date and b.get("time") == body.time and b.get("status") == "confirmed"
-        for b in BOOKINGS.values()
-    )
+    taken = db.query(Booking).filter(
+        Booking.date == body.date, Booking.time == body.time, Booking.status == "confirmed"
+    ).first()
     if taken:
         raise HTTPException(status_code=409, detail="Slot already booked")
 
@@ -671,7 +681,21 @@ def schedule_assessment(body: ScheduleRequest, _: str = Depends(require_api_key)
 
     booking_id = make_id("BK")
     ref = f"BK-{body.date.replace('-', '')}-{body.time.replace(':', '')}"
-    record = {
+    row = Booking(
+        id=booking_id,
+        reference=ref,
+        user_id=body.user_id,
+        type=atype,
+        date=body.date,
+        time=body.time,
+        reminder=body.reminder,
+        status="confirmed",
+        created_at=now_iso(),
+    )
+    db.add(row)
+    db.commit()
+    return {
+        "booked": True,
         "booking_id": booking_id,
         "reference": ref,
         "user_id": body.user_id,
@@ -680,26 +704,54 @@ def schedule_assessment(body: ScheduleRequest, _: str = Depends(require_api_key)
         "time": body.time,
         "reminder": body.reminder,
         "status": "confirmed",
-        "created_at": datetime.utcnow().isoformat() + "Z",
+        "created_at": row.created_at,
     }
-    BOOKINGS[booking_id] = record
-    return {"booked": True, **record}
 
 
 @app.get("/mht/v1/patients/{user_id}/bookings")
-def patient_bookings(user_id: str, _: str = Depends(require_api_key)):
-    items = [b for b in BOOKINGS.values() if b["user_id"] == user_id]
-    items.sort(key=lambda x: x.get("date", ""), reverse=True)
-    return {"user_id": user_id, "count": len(items), "bookings": items}
+def patient_bookings(user_id: str, db: Session = Depends(get_db), _: str = Depends(require_api_key)):
+    items = db.query(Booking).filter(Booking.user_id == user_id).order_by(Booking.date.desc()).all()
+    return {
+        "user_id": user_id,
+        "count": len(items),
+        "bookings": [
+            {
+                "booking_id": b.id,
+                "reference": b.reference,
+                "user_id": b.user_id,
+                "type": b.type,
+                "date": b.date,
+                "time": b.time,
+                "reminder": b.reminder,
+                "status": b.status,
+                "created_at": b.created_at,
+            }
+            for b in items
+        ],
+    }
 
 
+# ----- Tickets -----
 @app.post("/mht/v1/tickets/callback")
-def create_ticket(body: TicketRequest, _: str = Depends(require_api_key)):
+def create_ticket(body: TicketRequest, db: Session = Depends(get_db), _: str = Depends(require_api_key)):
     tid = make_id("TKT")
     priority = body.priority if body.priority in ("high", "normal") else "normal"
     if body.reason == "crisis_flag":
         priority = "high"
-    record = {
+    row = Ticket(
+        id=tid,
+        user_id=body.user_id,
+        reason=body.reason,
+        priority=priority,
+        status="open",
+        notes=body.notes,
+        assessment_id=body.assessment_id,
+        created_at=now_iso(),
+    )
+    db.add(row)
+    db.commit()
+    return {
+        "created": True,
         "ticket_id": tid,
         "user_id": body.user_id,
         "reason": body.reason,
@@ -707,29 +759,52 @@ def create_ticket(body: TicketRequest, _: str = Depends(require_api_key)):
         "status": "open",
         "notes": body.notes,
         "assessment_id": body.assessment_id,
-        "created_at": datetime.utcnow().isoformat() + "Z",
+        "created_at": row.created_at,
     }
-    TICKETS[tid] = record
-    return {"created": True, **record}
 
 
 @app.get("/mht/v1/tickets")
-def list_tickets(status: Optional[str] = None, _: str = Depends(require_api_key)):
-    items = list(TICKETS.values())
+def list_tickets(status: Optional[str] = None, db: Session = Depends(get_db), _: str = Depends(require_api_key)):
+    q = db.query(Ticket)
     if status:
-        items = [t for t in items if t.get("status") == status]
-    items.sort(key=lambda x: (0 if x.get("priority") == "high" else 1, x.get("created_at", "")), reverse=False)
-    return {"count": len(items), "tickets": items}
+        q = q.filter(Ticket.status == status)
+    items = q.order_by(Ticket.created_at.desc()).all()
+    return {
+        "count": len(items),
+        "tickets": [
+            {
+                "ticket_id": t.id,
+                "user_id": t.user_id,
+                "reason": t.reason,
+                "priority": t.priority,
+                "status": t.status,
+                "notes": t.notes,
+                "assessment_id": t.assessment_id,
+                "created_at": t.created_at,
+            }
+            for t in items
+        ],
+    }
 
 
 @app.get("/mht/v1/tickets/{ticket_id}")
-def get_ticket(ticket_id: str, _: str = Depends(require_api_key)):
-    t = TICKETS.get(ticket_id)
+def get_ticket(ticket_id: str, db: Session = Depends(get_db), _: str = Depends(require_api_key)):
+    t = db.query(Ticket).filter(Ticket.id == ticket_id).first()
     if not t:
         raise HTTPException(status_code=404, detail="Ticket not found")
-    return t
+    return {
+        "ticket_id": t.id,
+        "user_id": t.user_id,
+        "reason": t.reason,
+        "priority": t.priority,
+        "status": t.status,
+        "notes": t.notes,
+        "assessment_id": t.assessment_id,
+        "created_at": t.created_at,
+    }
 
 
+# ----- Admin Mock DB -----
 @app.get("/admin/db", response_class=HTMLResponse)
 def admin_db_page():
     path = os.path.join(os.path.dirname(__file__), "admin_db.html")
@@ -738,7 +813,7 @@ def admin_db_page():
     if os.path.isfile(path):
         with open(path, "r", encoding="utf-8") as f:
             return HTMLResponse(f.read())
-    return HTMLResponse("<h1>admin_db.html missing</h1><p>Upload admin_db.html next to main.py</p>", status_code=404)
+    return HTMLResponse("<h1>admin_db.html missing</h1>", status_code=404)
 
 
 @app.get("/mht/v1/admin/db/tables")
@@ -764,7 +839,6 @@ def admin_sql(body: AdminSQLRequest, _: str = Depends(require_api_key), db: Sess
         raise HTTPException(status_code=400, detail="Forbidden statement")
     if ";" in sql:
         raise HTTPException(status_code=400, detail="One statement only")
-
     upper = sql.lstrip().upper()
     try:
         result = db.execute(text(sql))
@@ -774,10 +848,7 @@ def admin_sql(body: AdminSQLRequest, _: str = Depends(require_api_key), db: Sess
             rows = [[m[c] for c in cols] for m in mappings]
             return {"columns": cols, "rows": rows, "count": len(rows)}
         db.commit()
-        return {
-            "statement": upper.split()[0],
-            "changed": result.rowcount if result.rowcount is not None else 0,
-        }
+        return {"statement": upper.split()[0], "changed": result.rowcount if result.rowcount is not None else 0}
     except HTTPException:
         raise
     except Exception as e:
@@ -794,13 +865,10 @@ def admin_create_user(body: AdminUserCreate, _: str = Depends(require_api_key), 
         raise HTTPException(status_code=400, detail="role must be patient or clinician")
     if len(body.phone_last4) != 4 or not body.phone_last4.isdigit():
         raise HTTPException(status_code=400, detail="phone_last4 must be 4 digits")
-    existing = db.query(User).filter(User.id == body.id).first()
-    if existing:
+    if db.query(User).filter(User.id == body.id).first():
         raise HTTPException(status_code=409, detail="User id already exists")
-    dup = db.query(User).filter(User.dob == body.dob, User.phone_last4 == body.phone_last4).first()
-    if dup:
+    if db.query(User).filter(User.dob == body.dob, User.phone_last4 == body.phone_last4).first():
         raise HTTPException(status_code=409, detail="Another user already has this dob + phone_last4")
-
     u = User(
         id=body.id,
         mobile=body.mobile,
@@ -811,17 +879,11 @@ def admin_create_user(body: AdminUserCreate, _: str = Depends(require_api_key), 
         dob=body.dob,
         phone_last4=body.phone_last4,
         is_locked=False,
+        created_at=now_iso(),
     )
     db.add(u)
     db.commit()
-    return {
-        "created": True,
-        "id": u.id,
-        "role": u.role,
-        "dob": u.dob,
-        "phone_last4": u.phone_last4,
-        "mobile": u.mobile,
-    }
+    return {"created": True, "id": u.id, "role": u.role, "dob": u.dob, "phone_last4": u.phone_last4, "mobile": u.mobile}
 
 
 @app.get("/mht/v1/admin/users")
@@ -836,9 +898,9 @@ def admin_list_users(_: str = Depends(require_api_key), db: Session = Depends(ge
                 "mobile": u.mobile,
                 "dob": u.dob,
                 "phone_last4": u.phone_last4,
-                "clinic_id": getattr(u, "clinic_id", None),
-                "mrn": getattr(u, "mrn", None),
-                "is_locked": getattr(u, "is_locked", False),
+                "clinic_id": u.clinic_id,
+                "mrn": u.mrn,
+                "is_locked": u.is_locked,
             }
             for u in users
         ],
