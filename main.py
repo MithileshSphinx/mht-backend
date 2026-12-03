@@ -1,5 +1,6 @@
 import os
 import random
+import re
 import string
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
@@ -7,15 +8,13 @@ from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from database import get_db, engine, Base
 from models import User
-from sqlalchemy import text
-from fastapi.responses import HTMLResponse
-import re
-import os
 
 load_dotenv()
 
@@ -23,6 +22,9 @@ API_KEY = os.getenv("API_KEY", "mht-dev-key-112233")
 UPSTASH_REDIS_URL = os.getenv("UPSTASH_REDIS_URL", "")
 UPSTASH_REDIS_TOKEN = os.getenv("UPSTASH_REDIS_TOKEN", "")
 
+# Admin SQL guards
+_ALLOWED = re.compile(r"^\s*(SELECT|INSERT|UPDATE|DELETE)\b", re.I | re.S)
+_FORBIDDEN = re.compile(r"\b(DROP|ALTER|ATTACH|DETACH|PRAGMA)\b", re.I)
 
 MEMORY_STORE: Dict[str, Any] = {}
 redis_client = None
@@ -86,15 +88,14 @@ HISTORY: Dict[str, List[dict]] = {}
 BOOKINGS: Dict[str, dict] = {}
 TICKETS: Dict[str, dict] = {}
 
-# weekday -> slots (0=Mon in this mock we use Python weekday: Mon=0)
 SLOT_MAP = {
-    0: ["09:00", "10:30", "14:00", "16:00"],  # Mon
+    0: ["09:00", "10:30", "14:00", "16:00"],
     1: ["09:00", "11:00", "15:00"],
     2: ["10:00", "13:00", "15:30", "17:00"],
     3: ["09:30", "12:00", "14:30"],
     4: ["10:00", "11:30", "16:00"],
     5: ["10:00"],
-    6: [],  # Sun closed
+    6: [],
 }
 
 app = FastAPI(title="MHT Phoenix API", version="1.1")
@@ -145,6 +146,9 @@ def seed_users():
         db.rollback()
     finally:
         db.close()
+
+
+seed_users()
 
 
 def require_api_key(x_api_key: Optional[str] = Header(None)):
@@ -207,7 +211,6 @@ def score_band(assessment_type: str, total: int) -> dict:
     return {"band": "Minimal", "message": "Your score is in the minimal range. Keep monitoring how you feel."}
 
 
-# ----- Schemas -----
 class AuthVerifyRequest(BaseModel):
     dob: str = Field(..., example="1990-05-15")
     phone_last4: str = Field(..., example="3210")
@@ -241,20 +244,34 @@ class AssessmentCompleteRequest(BaseModel):
 class ScheduleRequest(BaseModel):
     user_id: str = Field(..., example="usr_001")
     assessment_type: str = Field(..., example="PHQ-9")
-    date: str = Field(..., example="2026-12-05")  # YYYY-MM-DD
+    date: str = Field(..., example="2026-12-05")
     time: str = Field(..., example="10:30")
-    reminder: str = Field(default="24h", example="24h")  # 24h | 1h | none
+    reminder: str = Field(default="24h", example="24h")
 
 
 class TicketRequest(BaseModel):
     user_id: str = Field(..., example="usr_001")
-    reason: str = Field(..., example="crisis_flag")  # crisis_flag | callback | general
-    priority: str = Field(default="normal", example="high")  # high | normal
+    reason: str = Field(..., example="crisis_flag")
+    priority: str = Field(default="normal", example="high")
     notes: Optional[str] = None
     assessment_id: Optional[str] = None
 
 
-# ----- Health -----
+class AdminSQLRequest(BaseModel):
+    sql: str
+
+
+class AdminUserCreate(BaseModel):
+    id: str = Field(..., example="usr_010")
+    role: str = Field(default="patient", example="patient")
+    mobile: Optional[str] = Field(default=None, example="9876543219")
+    dob: str = Field(..., example="1992-03-10")
+    phone_last4: str = Field(..., example="3219")
+    clinic_id: str = Field(default="clinic_01")
+    mrn: Optional[str] = None
+    email: Optional[str] = None
+
+
 @app.get("/mht/v1/health")
 def health():
     return {
@@ -270,7 +287,6 @@ def root():
     return {"message": "MHT Phoenix API", "docs": "/docs"}
 
 
-# ----- Auth -----
 @app.post("/mht/v1/auth/verify")
 def auth_verify(body: AuthVerifyRequest, db: Session = Depends(get_db), _: str = Depends(require_api_key)):
     user = db.query(User).filter(User.dob == body.dob, User.phone_last4 == body.phone_last4).first()
@@ -335,7 +351,6 @@ def otp_verify(body: OTPVerifyRequest, db: Session = Depends(get_db), _: str = D
     }
 
 
-# ----- Assessments -----
 @app.get("/mht/v1/assessments/available")
 def assessments_available(_: str = Depends(require_api_key)):
     return {
@@ -424,7 +439,6 @@ def assessment_complete(body: AssessmentCompleteRequest, _: str = Depends(requir
     }
     HISTORY.setdefault(asm["user_id"], []).insert(0, record)
 
-    # Auto ticket on crisis
     ticket = None
     if asm.get("crisis"):
         tid = make_id("TKT")
@@ -459,10 +473,8 @@ def patient_history(user_id: str, _: str = Depends(require_api_key)):
     return {"user_id": user_id, "count": len(items), "latest": items[0] if items else None, "history": items}
 
 
-# ----- Schedule (SF4 / XA3) -----
 @app.get("/mht/v1/assessments/slots")
 def get_slots(date: str, _: str = Depends(require_api_key)):
-    """date = YYYY-MM-DD"""
     try:
         d = datetime.strptime(date, "%Y-%m-%d").date()
     except ValueError:
@@ -470,7 +482,6 @@ def get_slots(date: str, _: str = Depends(require_api_key)):
     if d < datetime.utcnow().date():
         return {"date": date, "slots": [], "message": "Past date"}
     slots = SLOT_MAP.get(d.weekday(), [])
-    # filter already booked
     booked = {b["time"] for b in BOOKINGS.values() if b.get("date") == date and b.get("status") == "confirmed"}
     available = [s for s in slots if s not in booked]
     return {"date": date, "slots": available, "closed": len(slots) == 0}
@@ -526,7 +537,6 @@ def patient_bookings(user_id: str, _: str = Depends(require_api_key)):
     return {"user_id": user_id, "count": len(items), "bookings": items}
 
 
-# ----- Tickets (SF5) -----
 @app.post("/mht/v1/tickets/callback")
 def create_ticket(body: TicketRequest, _: str = Depends(require_api_key)):
     tid = make_id("TKT")
@@ -562,25 +572,10 @@ def get_ticket(ticket_id: str, _: str = Depends(require_api_key)):
     if not t:
         raise HTTPException(status_code=404, detail="Ticket not found")
     return t
-class AdminSQLRequest(BaseModel):
-    sql: str
-
-
-class AdminUserCreate(BaseModel):
-    id: str = Field(..., example="usr_010")
-    role: str = Field(default="patient", example="patient")
-    mobile: Optional[str] = Field(default=None, example="9876543219")
-    dob: str = Field(..., example="1992-03-10")
-    phone_last4: str = Field(..., example="3219")
-    clinic_id: str = Field(default="clinic_01")
-    mrn: Optional[str] = None
-    email: Optional[str] = None
 
 
 @app.get("/admin/db", response_class=HTMLResponse)
 def admin_db_page():
-    """Serve Mock DB UI (same idea as Banking Mock DB)."""
-    # Prefer file next to main.py
     path = os.path.join(os.path.dirname(__file__), "admin_db.html")
     if not os.path.isfile(path):
         path = os.path.join(os.getcwd(), "admin_db.html")
@@ -620,9 +615,7 @@ def admin_sql(body: AdminSQLRequest, _: str = Depends(require_api_key), db: Sess
         if upper.startswith("SELECT"):
             mappings = result.mappings().all()
             cols = list(mappings[0].keys()) if mappings else []
-            rows = []
-            for m in mappings:
-                rows.append([m[c] for c in cols])
+            rows = [[m[c] for c in cols] for m in mappings]
             return {"columns": cols, "rows": rows, "count": len(rows)}
         db.commit()
         return {
@@ -638,19 +631,19 @@ def admin_sql(body: AdminSQLRequest, _: str = Depends(require_api_key), db: Sess
             pass
         raise HTTPException(status_code=400, detail=str(e))
 
+
 @app.post("/mht/v1/admin/users")
 def admin_create_user(body: AdminUserCreate, _: str = Depends(require_api_key), db: Session = Depends(get_db)):
     if body.role not in ("patient", "clinician"):
-        raise HTTPException(400, detail="role must be patient or clinician")
+        raise HTTPException(status_code=400, detail="role must be patient or clinician")
     if len(body.phone_last4) != 4 or not body.phone_last4.isdigit():
-        raise HTTPException(400, detail="phone_last4 must be 4 digits")
+        raise HTTPException(status_code=400, detail="phone_last4 must be 4 digits")
     existing = db.query(User).filter(User.id == body.id).first()
     if existing:
-        raise HTTPException(409, detail="User id already exists")
-    # Also block duplicate dob+last4 for auth uniqueness
+        raise HTTPException(status_code=409, detail="User id already exists")
     dup = db.query(User).filter(User.dob == body.dob, User.phone_last4 == body.phone_last4).first()
     if dup:
-        raise HTTPException(409, detail="Another user already has this dob + phone_last4")
+        raise HTTPException(status_code=409, detail="Another user already has this dob + phone_last4")
 
     u = User(
         id=body.id,
