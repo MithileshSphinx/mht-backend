@@ -150,6 +150,162 @@ def seed_users():
 
 seed_users()
 
+def seed_demo_data():
+    """Load sample assessments, history, bookings, tickets into memory (demo only)."""
+    global HISTORY, BOOKINGS, TICKETS
+
+    # Skip if already loaded (same process)
+    if HISTORY:
+        print("Demo data already present — skip reseed")
+        return
+
+    # ----- Completed assessments (history) -----
+    HISTORY["usr_001"] = [
+        {
+            "assessment_id": "ASM-DEMO-PHQ9-001",
+            "type": "PHQ-9",
+            "score": 12,
+            "band": "Moderate",
+            "message": "Your score is in the moderate range. Tracking progress and a follow-up can help.",
+            "crisis_flag": False,
+            "answers": {"1": 1, "2": 2, "3": 1, "4": 2, "5": 1, "6": 1, "7": 2, "8": 1, "9": 0},
+            "completed_at": "2026-11-20T10:15:00Z",
+        },
+        {
+            "assessment_id": "ASM-DEMO-GAD7-001",
+            "type": "GAD-7",
+            "score": 8,
+            "band": "Mild",
+            "message": "Your score is in the mild range. Continue self-care and monitor how you feel.",
+            "crisis_flag": False,
+            "answers": {"1": 1, "2": 1, "3": 2, "4": 1, "5": 1, "6": 1, "7": 1},
+            "completed_at": "2026-11-10T09:00:00Z",
+        },
+    ]
+    HISTORY["usr_004"] = [
+        {
+            "assessment_id": "ASM-DEMO-PHQ9-004",
+            "type": "PHQ-9",
+            "score": 6,
+            "band": "Mild",
+            "message": "Your score is in the mild range. Continue self-care and monitor how you feel.",
+            "crisis_flag": False,
+            "answers": {"1": 1, "2": 1, "3": 0, "4": 1, "5": 1, "6": 0, "7": 1, "8": 1, "9": 0},
+            "completed_at": "2026-11-25T14:30:00Z",
+        }
+    ]
+    HISTORY["usr_008"] = [
+        {
+            "assessment_id": "ASM-DEMO-PHQ9-008",
+            "type": "PHQ-9",
+            "score": 17,
+            "band": "Moderately Severe",
+            "message": "Your score is moderately severe. A follow-up with your care team is recommended.",
+            "crisis_flag": False,
+            "answers": {"1": 2, "2": 2, "3": 2, "4": 2, "5": 1, "6": 2, "7": 2, "8": 2, "9": 0},
+            "completed_at": "2026-11-28T11:00:00Z",
+        }
+    ]
+    HISTORY["usr_012"] = [
+        {
+            "assessment_id": "ASM-DEMO-PHQ9-012",
+            "type": "PHQ-9",
+            "score": 19,
+            "band": "Moderately Severe",
+            "message": "Your score is moderately severe. A follow-up with your care team is recommended.",
+            "crisis_flag": True,
+            "answers": {"1": 2, "2": 3, "3": 2, "4": 2, "5": 2, "6": 2, "7": 2, "8": 2, "9": 2},
+            "completed_at": "2026-11-30T16:45:00Z",
+        }
+    ]
+    HISTORY["usr_007"] = [
+        {
+            "assessment_id": "ASM-DEMO-GAD7-007",
+            "type": "GAD-7",
+            "score": 14,
+            "band": "Moderate",
+            "message": "Your score is in the moderate range. A follow-up with your care team is recommended.",
+            "crisis_flag": False,
+            "answers": {"1": 2, "2": 2, "3": 2, "4": 2, "5": 2, "6": 2, "7": 2},
+            "completed_at": "2026-11-22T08:20:00Z",
+        }
+    ]
+
+    # ----- Bookings -----
+    BOOKINGS["BK-DEMO-001"] = {
+        "booking_id": "BK-DEMO-001",
+        "reference": "BK-20261208-1030",
+        "user_id": "usr_001",
+        "type": "PHQ-9",
+        "date": "2026-12-08",
+        "time": "10:30",
+        "reminder": "24h",
+        "status": "confirmed",
+        "created_at": "2026-12-01T09:00:00Z",
+    }
+    BOOKINGS["BK-DEMO-002"] = {
+        "booking_id": "BK-DEMO-002",
+        "reference": "BK-20261209-1100",
+        "user_id": "usr_004",
+        "type": "GAD-7",
+        "date": "2026-12-09",
+        "time": "11:00",
+        "reminder": "24h",
+        "status": "confirmed",
+        "created_at": "2026-12-01T10:00:00Z",
+    }
+    BOOKINGS["BK-DEMO-003"] = {
+        "booking_id": "BK-DEMO-003",
+        "reference": "BK-20261210-1400",
+        "user_id": "usr_009",
+        "type": "PHQ-9",
+        "date": "2026-12-10",
+        "time": "14:00",
+        "reminder": "1h",
+        "status": "confirmed",
+        "created_at": "2026-12-02T08:00:00Z",
+    }
+
+    # ----- Tickets -----
+    TICKETS["TKT-DEMO-001"] = {
+        "ticket_id": "TKT-DEMO-001",
+        "user_id": "usr_012",
+        "reason": "crisis_flag",
+        "priority": "high",
+        "status": "open",
+        "notes": "PHQ-9 item 9 positive — auto ticket from assessment",
+        "assessment_id": "ASM-DEMO-PHQ9-012",
+        "created_at": "2026-11-30T16:46:00Z",
+    }
+    TICKETS["TKT-DEMO-002"] = {
+        "ticket_id": "TKT-DEMO-002",
+        "user_id": "usr_010",
+        "reason": "callback",
+        "priority": "normal",
+        "status": "open",
+        "notes": "Patient requested call back after mild score",
+        "assessment_id": None,
+        "created_at": "2026-12-01T11:00:00Z",
+    }
+    TICKETS["TKT-DEMO-003"] = {
+        "ticket_id": "TKT-DEMO-003",
+        "user_id": "usr_008",
+        "reason": "callback",
+        "priority": "normal",
+        "status": "open",
+        "notes": "Follow-up for moderately severe PHQ-9",
+        "assessment_id": "ASM-DEMO-PHQ9-008",
+        "created_at": "2026-11-28T11:15:00Z",
+    }
+
+    print(
+        "Demo data loaded:",
+        f"history users={len(HISTORY)},",
+        f"bookings={len(BOOKINGS)},",
+        f"tickets={len(TICKETS)}",
+    )
+
+
 
 def require_api_key(x_api_key: Optional[str] = Header(None)):
     if not x_api_key or x_api_key != API_KEY:
